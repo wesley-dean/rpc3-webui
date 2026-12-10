@@ -1,179 +1,90 @@
-# template
+# RPC-3 Web UI
 
-## Description
+A small multi-device BayTech RPC-3 dashboard built with FastAPI, plain HTML/CSS/JavaScript, and a Pexpect Telnet adapter developed after inspecting the Python 3 `rpc3control` fork. No database, JavaScript build pipeline, or persistent application storage is required.
 
-This is a template for a README.md file. It is a markdown file that is used to
-describe a project. It is used to provide information about the project to the
-users and contributors. It is a good practice to have a README.md file in your
-project repository.
+## Quick start
 
-## Usage
-
-You can use this template to create a README.md file for your project. You can
-
-- Clone this repository
-- Copy the README.md file to your project repository
-- Edit the file to add information about your project
-
-### Repository rulesets
-
-New repositories created from this template inherit the ruleset JSON files,
-but GitHub does not automatically install repository-level branch rulesets.
-A repository administrator should import the applicable recipes after
-creating a repository.
-
-The portable definitions are available in [`.github/rulesets/`](.github/rulesets/):
-
-- [restrict-deletions-force-pushes-on-default](.github/rulesets/restrict-deletions-force-pushes-on-default.json):
-  protects the default branch against deletion and force pushes, with no bypass actors.
-- [require-pull-requests-on-default](.github/rulesets/require-pull-requests-on-default.json):
-  requires signed commits and pull request review, including code owner
-  approval, subject to the configured repository-role bypass.
-- [require-test-gate-on-default](.github/rulesets/require-test-gate-on-default.json):
-  requires the `test-gate` status check from integration ID `15368`, also
-  prohibits deletion and force pushes, and has no bypass actors.
-
-All three recipes target `~DEFAULT_BRANCH`, which GitHub resolves to the
-destination repository's default branch.  They contain no source repository
-name or ruleset ID.  GitHub assigns the repository and ruleset identity
-when the ruleset is created.
-
-Install the first two protections before routine development.  Install the
-test-gate recipe once the destination has a functioning CI workflow that
-reports the exact `test-gate` context from the configured integration.
-Without that check, the ruleset can block updates to the default branch,
-including for administrators.  The recipe does not create a CI workflow.
-
-#### Import using GitHub settings
-
-1. Download the applicable JSON files (use the raw file contents).
-2. In the destination repository, open **Settings > Rulesets > Rulesets**.
-3. Select **New ruleset > Import a ruleset** and choose a JSON file.
-4. Review the target branch, rules, bypass actors, expected check source,
-   and active enforcement status, then select **Create**.
-5. Repeat for the other applicable recipes and verify active enforcement.
-
-#### Import using GitHub CLI
-
-From the root of the destination repository, use an authenticated GitHub
-CLI with repository administration write permission.  Confirm the target
-before issuing any creation requests:
-
-```bash
-gh repo view --json nameWithOwner --jq '.nameWithOwner'
-gh api 'repos/{owner}/{repo}/rulesets'
+```sh
+cp .env.example .env
+chmod 600 .env
+# Edit .env with your devices and a strong web password.
+docker compose up --build -d
 ```
 
-Install the baseline protections if equivalent rulesets do not already exist:
+Open http://127.0.0.1:8080 on the Docker host (or use an SSH tunnel). Sign in with `WEB_USERNAME` and `WEB_PASSWORD`. The supplied Compose configuration publishes the port only on loopback. Start in read-only mode, verify each PDU's outlet numbering, names and states, then test an unused outlet before enabling control of real equipment.
 
-```bash
-gh api --method POST 'repos/{owner}/{repo}/rulesets' \
-  --input .github/rulesets/restrict-deletions-force-pushes-on-default.json
-gh api --method POST 'repos/{owner}/{repo}/rulesets' \
-  --input .github/rulesets/require-pull-requests-on-default.json
+## Configuration
+
+All configuration is read from environment variables; Compose loads `.env` via `env_file`. No credentials are sent to browser JavaScript. For example:
+
+```dotenv
+WEB_USERNAME=admin
+WEB_PASSWORD=replace-with-a-long-unique-password
+PDU_ENABLE_CONTROL=false
+PDU_IDS=rack1,rack2,rack3
+
+PDU_RACK1_NAME=Rack 1
+PDU_RACK1_HOST=192.0.2.10
+PDU_RACK1_USERNAME=admin
+PDU_RACK1_PASSWORD=
+PDU_RACK1_PROTECTED=1,2
+
+PDU_RACK2_NAME=Rack 2
+PDU_RACK2_HOST=192.0.2.11
+PDU_RACK2_USERNAME=admin
+PDU_RACK2_PASSWORD=
+PDU_RACK2_PROTECTED=1
+
+PDU_RACK3_NAME=Rack 3
+PDU_RACK3_HOST=192.0.2.12
+PDU_RACK3_USERNAME=
+PDU_RACK3_PASSWORD=
+PDU_RACK3_PROTECTED=
 ```
 
-After confirming the test-gate prerequisite:
+The IP addresses are documentation placeholders. Substitute real DNS names or IPv4 addresses. Each lowercase identifier in `PDU_IDS` maps to an uppercase environment prefix; identifiers may contain letters, digits, and underscores, and must start with a letter. Device names are display labels. Empty PDU credentials are permitted when the device requires no login. Quote passwords appropriately for Compose's env-file parsing (single quotes preserve literal dollar signs). Protected outlets cannot be switched on, off, or rebooted through this application. Change `PDU_ENABLE_CONTROL` to `true` only when ready; recreate the service after editing configuration:
 
-```bash
-gh api --method POST 'repos/{owner}/{repo}/rulesets' \
-  --input .github/rulesets/require-test-gate-on-default.json
+```sh
+docker compose up -d --force-recreate
 ```
 
-Verify the installed configuration using the rulesets list and individual
-ruleset details in GitHub.  The CLI commands create rulesets; they are not
-idempotent and do not update existing rulesets.  Reconcile existing
-rulesets explicitly instead of creating duplicates.  The CLI resolves
-the repository placeholders from the current repository or `GH_REPO`.
+## Deployment and safety
 
-#### Policy considerations
+- Run one replica and one Uvicorn worker. Per-device locks are process-local, and do not coordinate with other management applications or manual Telnet connections. Avoid configuring aliases for the same physical PDU.
+- For Swarm, build and publish the image to a registry available to your nodes, replace the Compose `build` stanza with that image, and use one replica. The supplied Compose file is for local development, not a drop-in Swarm stack.
+- Put the service on a private management network behind Traefik with HTTPS and suitable access restrictions. Do not expose the HTTP interface or the PDU's plaintext Telnet service to the Internet. HTTP Basic authentication is not encryption; the example HTTP URL is intended for localhost or a secure tunnel only.
+- Environment variables may be visible to Docker administrators and through service inspection. Protect the `.env` file, never commit it, and restrict Docker access. This MVP does not implement Swarm secret-file support or per-user roles.
+- No automatic polling or command retry. Each device is read once on page load, then on demand or after a command. Requests for the same device are serialized; different devices can be queried concurrently. Unknown or changed states block commands. A returned acknowledgement is not proof that a relay physically switched or that a reboot completed.
+- The web service must reach TCP port 23. The adapter recognizes direct RPC-3 and administrator menu prompts, parses names with spaces, and reports missing outlets as unknown. Commands require matching selection and physical outlet numbers, including a fresh check in the command session. Unrecognized command responses are not retried. Confirm actual behavior with unused outlets before relying on power control.
+- This is a convenience management interface, not a safety interlock. Protected outlet settings do not prevent commands issued outside this application.
 
-Verify that `CODEOWNERS` entries identify users or teams with the requisite
-repository access.  The pull request recipe preserves the always-bypass
-repository role and empty required-status-check list from the supplied
-export.  Its strict-check setting does not itself require a named check.
-The test-gate recipe independently requires a named check, preserves its
-integration binding, and does not require branches to be up to date with
-the default branch.  Review the expected integration in the destination;
-removing the binding would allow status reports from other sources.
+## Upstream and implementation
 
-The deletion and force-push rules deliberately overlap between the
-first and third recipes.  The separate baseline protection remains
-effective even if the test-gate recipe is not installed.  The bypass
-in the pull request recipe does not bypass the other two recipes.
+The original adapter used the Python 3 `rpc3control` fork. This revision replaces the incompatible session and parsing logic with a small direct Pexpect adapter based on the supplied F4.20A transcript and BayTech command documentation. The upstream module is no longer downloaded during the image build. Configuration and web endpoints are unchanged. Status reads do not issue power commands. Diagnostic logs contain protocol stages rather than raw Telnet transcripts.
 
-For details, see GitHub's
-[import instructions](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/managing-rulesets-for-a-repository#importing-a-ruleset)
-and [ruleset API](https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset).
+## Tests
 
-### Environment Variables
+```sh
+python -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest -q
+```
 
-There are three environment variables that need to be set for this project to
-work correctly:
+The tests inject a fake PDU adapter; they cover inventory isolation, authentication, CSRF, read-only mode, protected outlets, input validation, stale and unknown states, failures, and per-device concurrency. Additional protocol tests exercise a simulated Telnet dialogue using the supplied F4.20A format. No test contacts actual PDUs. The Docker build and live hardware behavior remain unverified.
 
-- `PAT` - Your GitHub Personal Access Token
-- `GPG_PRIVATE_KEY` - Your GPG Private Key
-- `GPG_PRIVATE_KEY_PASSPHRASE` - Your GPG Private Key Passphrase
+### Login timeout diagnostics
 
-The `PAT` environment variable is used by MegaLinter to authenticate with the
-GitHub API. The `GPG_PRIVATE_KEY` and `GPG_PRIVATE_KEY_PASSPHRASE` environment
-variables are used to sign the commits that MegaLinter creates when
-`APPLY_FIXES` is set to `true`.
+Timeouts identify whether the initial prompt, response to the username, or response to the password was missing. Credentials and raw Telnet output are not logged.
 
-If the MegaLinter action is disabled, none of these environment variables are
-required.
+### Initial Telnet prompt troubleshooting
 
-### Conventional Commits
-
-This project uses Conventional Commits. Conventional Commits is a specification
-for adding human and machine readable meaning to commit messages. It is a
-lightweight convention on top of commit messages. The specification can be
-found at [conventionalcommits.org](https://www.conventionalcommits.org/).
-
-Specifically, this project uses the
-[bitshifted/git-auto-semver](https://github.com/bitshifted/git-auto-semver)
-action to automatically increment the version number based on the commit
-messages:
-
-
-- `build`, `chore`, `ci`, `docs`, `fix`, `perf`, `refactor`, `revert`,
-  `style`, `test`: bump micro (patch) number
-- `feat`: bump minor version number
-- `BREAKING CHANGE`: bump major version number
-
-## Documentation
-
-### Architecture Decision Records (ADRs)
-
-This project is configured to use [Nat Pryce's](https://github.com/npryce)
-[adr-tools](https://github.com/npryce/adr-tools) project.  There is a template
-at `doc/adrs/templates/template.md` which can be edited at-will.  The ADR
-template is built to support both human and machine (AI/LLM)-produced and
-maintained ADRs.  The configuration file, `.adr-dir` resides at the root of
-the project and may be updated if ADRs are to be stored in an alternate
-directory.
-
-For more information about ADRs, check out
-[Michael Nygard](https://cognitect.com/authors/MichaelNygard.html)'s
-[article](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions)
-on the topic.
-
-## License
-
-This project is licensed under the Creative Commons License 1.0 Universal
-License - see the [LICENSE](LICENSE) file for details.
-
-## Contributing
-
-Contributions are welcome. Please read the [CONTRIBUTING.md](CONTRIBUTING.md)
-file for details.
-
-### Code of Conduct
-
-Please read the [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) file for details on
-the code of conduct.  Long story short, be nice to each other and treat each
-other with respect, compassion, and empathy, especially when you disagree.
-
-## Authors
-
-- Wes Dean
+The adapter waits five seconds for the first prompt, then sends one carriage
+return if none appears. If this wake-up is treated as an empty username, one
+initial `Invalid username` response is tolerated before credentials are sent.
+After a wake-up username prompt, the adapter waits up to one second for a
+queued empty-login rejection. If it arrives, a fresh username prompt is
+required before transmitting the real username.
+Actual credential rejection is not retried. If the initial prompt still times
+out, compare interactive Telnet from inside the same container with the host
+client. Leave power control disabled until status retrieval is verified.
