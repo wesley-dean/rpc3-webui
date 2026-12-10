@@ -29,4 +29,5 @@ jobs:
           ghcr_username: ${{ secrets.GHUB_USERNAME }}
           github_ref: ${{ github.ref }}
           repository_name: ${{ github.event.repository.name }}
-          platforms: linux/amd64,linux/arm/v7
+          platforms: linux/amd64
+          force_release: true
