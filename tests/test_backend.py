@@ -49,20 +49,20 @@ def test_direct_login(monkeypatch):
     assert outlets[7]['name'] == 'infra wap'
     assert outlets[6]['on'] is False
     assert outlets[1]['protected'] is True
-    assert child.sent == ['operator\r', 'secret\r', 'LOGOUT\r']
+    assert child.sent == ['operator\r', 'secret\r', 'logoff\r']
     assert child.closed
 
 
 def test_admin_menu(monkeypatch):
     child = fake(monkeypatch, 'Enter Selection>', TABLE, EOF)
     assert backend.read_status(DEVICE)[0]['on'] is True
-    assert child.sent == ['1\r', 'LOGOUT\r']
+    assert child.sent == ['1\r', 'logoff\r']
 
 
 def test_status_fallback(monkeypatch):
     child = fake(monkeypatch, 'RPC-3>', TABLE, EOF)
     assert backend.read_status(DEVICE)[0]['on'] is True
-    assert child.sent == ['STATUS\r', 'LOGOUT\r']
+    assert child.sent == ['STATUS\r', 'logoff\r']
 
 
 def test_failed_login_closes_without_retries(monkeypatch):
@@ -90,7 +90,7 @@ def test_restricted_selection(monkeypatch):
     child = fake(monkeypatch, partial, EOF)
     with pytest.raises(backend.rpc3ControlError, match='mapping'):
         backend.change_outlet(DEVICE, 4, 'off')
-    assert child.sent == ['LOGOUT\r']
+    assert child.sent == ['logoff\r']
 
 
 def test_duplicate_table():
@@ -98,19 +98,70 @@ def test_duplicate_table():
         backend.parse_status('1 foo 1 On\n1 bar 2 Off')
 
 
-@pytest.mark.parametrize('response,after', [('Turn Off Outlet 3 (Y/N)?', ('RPC-3>',)), ('RPC-3>', ())])
-def test_power_confirmation_optional(monkeypatch, response, after):
-    child = fake(monkeypatch, TABLE, response, *after, EOF)
-    backend.change_outlet(DEVICE, 3, 'off')
-    assert child.sent == ['OFF 3\r'] + (['Y\r'] if after else []) + ['LOGOUT\r']
+OFF_TABLE = TABLE.replace('3       On', '3       Off')
+REBOOT_TABLE = ('\r\n  Rebooting selected outlet(s).  CR to abort.\r\n'
+                '  Power applied to outlet: camera05   \r\n' + TABLE)
 
 
-@pytest.mark.parametrize('response', ['Turn Off Outlet 4 (Y/N)?', 'Turn On Outlet 3 (Y/N)?', TIMEOUT])
+@pytest.mark.parametrize('action,initial,confirmation,result', [
+    ('off', TABLE, 'Turn OFF camera05? (Y/N)>', OFF_TABLE),
+    ('on', OFF_TABLE, 'Turn ON camera05? (Y/N)>', TABLE),
+    ('reboot', TABLE, 'REBOOT camera05? (Y/N)>', REBOOT_TABLE),
+])
+def test_f420a_named_confirmation(monkeypatch, action, initial, confirmation, result):
+    child = fake(monkeypatch, initial, '\r\n  ' + confirmation, result, EOF)
+    backend.change_outlet(DEVICE, 3, action)
+    assert child.sent == [action.upper() + ' 3\r', 'y\r', 'logoff\r']
+    assert child.closed
+
+
+def test_name_with_spaces(monkeypatch):
+    result = TABLE.replace('6       On', '6       Off')
+    child = fake(monkeypatch, TABLE, 'Turn OFF user wap? (Y/N)>', result, EOF)
+    backend.change_outlet(DEVICE, 6, 'off')
+    assert child.sent == ['OFF 6\r', 'y\r', 'logoff\r']
+
+
+@pytest.mark.parametrize('response', ['Turn OFF switch? (Y/N)>',
+                                    'Turn ON camera05? (Y/N)>', TIMEOUT])
 def test_wrong_confirmation_or_timeout_never_retries(monkeypatch, response):
     child = fake(monkeypatch, TABLE, response)
     with pytest.raises(backend.rpc3ControlError):
         backend.change_outlet(DEVICE, 3, 'off')
     assert child.sent == ['OFF 3\r'] and child.closed
+
+
+@pytest.mark.parametrize('action,response,stage', [
+    ('off', 'RPC-3>', 'outlet unverified'),
+    ('off', TABLE, 'state mismatch'),
+    ('reboot', TABLE, 'reboot completion unverified'),
+    ('reboot', REBOOT_TABLE.replace('outlet: camera05', 'outlet: switch'), 'reboot completion unverified'),
+])
+def test_prompt_alone_or_wrong_result_is_not_success(monkeypatch, action, response, stage):
+    child = fake(monkeypatch, TABLE, response, EOF)
+    with pytest.raises(backend.rpc3ControlError, match=stage):
+        backend.change_outlet(DEVICE, 3, action)
+    assert child.sent == [action.upper() + ' 3\r', 'logoff\r']
+
+
+def test_verified_result_without_confirmation(monkeypatch):
+    child = fake(monkeypatch, TABLE, OFF_TABLE, EOF)
+    backend.change_outlet(DEVICE, 3, 'off')
+    assert child.sent == ['OFF 3\r', 'logoff\r']
+
+
+def test_duplicate_name_prevents_command(monkeypatch):
+    child = fake(monkeypatch, TABLE.replace('switch', 'CAMERA05'), EOF)
+    with pytest.raises(backend.rpc3ControlError, match='ambiguous outlet name'):
+        backend.change_outlet(DEVICE, 3, 'off')
+    assert child.sent == ['logoff\r']
+
+
+def test_confirmation_followed_by_unchanged_state(monkeypatch):
+    child = fake(monkeypatch, TABLE, 'Turn OFF camera05? (Y/N)>', TABLE, EOF)
+    with pytest.raises(backend.rpc3ControlError, match='state mismatch'):
+        backend.change_outlet(DEVICE, 3, 'off')
+    assert child.sent == ['OFF 3\r', 'y\r', 'logoff\r']
 
 
 @pytest.mark.parametrize('events,stage', [
@@ -127,13 +178,13 @@ def test_login_timeout_phase(monkeypatch, events, stage):
 def test_wakeup_login(monkeypatch):
     child = fake(monkeypatch, TIMEOUT, 'Enter username>', TIMEOUT, 'Enter password>', TABLE, EOF)
     assert backend.read_status(DEVICE)[0]['on'] is True
-    assert child.sent == ['\r', 'operator\r', 'secret\r', 'LOGOUT\r']
+    assert child.sent == ['\r', 'operator\r', 'secret\r', 'logoff\r']
 
 
 def test_wakeup_empty_username(monkeypatch):
     child = fake(monkeypatch, TIMEOUT, 'Invalid username.', 'Enter username>', 'Enter password>', TABLE, EOF)
     assert backend.read_status(DEVICE)[0]['on'] is True
-    assert child.sent == ['\r', 'operator\r', 'secret\r', 'LOGOUT\r']
+    assert child.sent == ['\r', 'operator\r', 'secret\r', 'logoff\r']
 
 
 def test_wakeup_actual_username_rejected(monkeypatch):
@@ -154,7 +205,7 @@ def test_wakeup_prompt_then_empty_login_rejection(monkeypatch):
     child = fake(monkeypatch, TIMEOUT, 'Enter username>', 'Invalid username.',
                  'Enter username>', 'Enter password>', TABLE, EOF)
     assert backend.read_status(DEVICE)[5]['name'] == 'user wap'
-    assert child.sent == ['\r', 'operator\r', 'secret\r', 'LOGOUT\r']
+    assert child.sent == ['\r', 'operator\r', 'secret\r', 'logoff\r']
 
 
 def test_wakeup_rejection_without_fresh_prompt_never_sends_credentials(monkeypatch):
@@ -168,4 +219,4 @@ def test_wakeup_repeated_prompt(monkeypatch):
     child = fake(monkeypatch, TIMEOUT, 'Enter username>', 'Enter username>',
                  'Enter password>', TABLE, EOF)
     assert backend.read_status(DEVICE)[0]['on'] is True
-    assert child.sent == ['\r', 'operator\r', 'secret\r', 'LOGOUT\r']
+    assert child.sent == ['\r', 'operator\r', 'secret\r', 'logoff\r']

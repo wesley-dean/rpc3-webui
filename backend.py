@@ -117,37 +117,48 @@ class Session:
             raise rpc3ControlError('no outlet rows parsed')
         return result
 
-    def command(self, number, action):
-        # Commands are addressed to selection numbers, not physical outlets.
-        # The caller has confirmed that the mapping is identical.
+    def command(self, number, action, name):
+        """Confirm only the requested named outlet and verify the response."""
+        # Commands use selection numbers; the caller verified the mapping.
         self.ready = False
         self.child.send(f'{action.upper()} {number}\r')
-        confirm = r'(?i)\b(?:turn\s+(?:on|off)|reboot)\s+outlet\s+([0-9]+)\s*\??\s*\(\s*Y\s*/\s*N\s*\)\s*\??'
+        confirm = (r'(?im)^[ \t]*(turn[ \t]+(?:on|off)|reboot)[ \t]+'
+                   r'([^\r\n]+?)\?[ \t]*\([ \t]*Y[ \t]*/[ \t]*N[ \t]*\)[ \t]*>')
         error = r'(?i)invalid (?:command|outlet|selection)|input error|access denied|not authorized|permission denied'
         index = self.expect([confirm, PROMPT, error], 'power command response', timeout=30)
         if index == 0:
-            if int(self.child.match.group(1)) != number:
-                raise rpc3ControlError('confirmation outlet mismatch')
-            # Confirm only a recognized prompt for the requested operation.
+            actual = ' '.join(self.child.match.group(1).lower().split())
             expected = {'on': 'turn on', 'off': 'turn off', 'reboot': 'reboot'}[action]
-            actual = ' '.join(self.child.match.group(0).lower().split())
-            if not actual.startswith(expected + ' outlet'):
+            if actual != expected:
                 raise rpc3ControlError('confirmation action mismatch')
-            self.child.send('Y\r')
+            if self.child.match.group(2).strip().casefold() != name.casefold():
+                raise rpc3ControlError('confirmation outlet mismatch')
+            self.child.send('y\r')
             index = self.expect([PROMPT, error], 'power confirmation response', timeout=30)
             if index != 0:
                 raise rpc3ControlError('power command rejected')
         elif index != 1:
             raise rpc3ControlError('power command rejected')
         self.ready = True
-        # A prompt is only protocol-level completion, not proof of relay state.
+        response = self.child.before
+        target = parse_status(response).get(number)
+        if target is None or target[0] != number or target[1].casefold() != name.casefold():
+            raise rpc3ControlError('power result outlet unverified')
+        if target[2] != (action != 'off'):
+            raise rpc3ControlError('power result state mismatch')
+        if action == 'reboot':
+            started = re.search(r'(?im)^[ \t]*Rebooting selected outlet\(s\)\.', response)
+            applied = re.search(r'(?im)^[ \t]*Power applied to outlet:[ \t]*([^\r\n]+)', response)
+            if (not started or not applied or started.end() > applied.start()
+                    or applied.group(1).strip().casefold() != name.casefold()):
+                raise rpc3ControlError('reboot completion unverified')
 
     def close(self):
         if self.child is not None:
             child, self.child = self.child, None
             try:
                 if self.ready:
-                    child.send('LOGOUT\r')
+                    child.send('logoff\r')
                     child.expect([EOF, TIMEOUT], timeout=2)
             except (EOF, TIMEOUT, OSError):
                 pass
@@ -184,9 +195,13 @@ def change_outlet(device, number, action):
     if number in device.protected:
         raise ValueError('Outlet is protected')
     with session(device) as (client, initial):
-        target = client.status(initial).get(number)
+        states = client.status(initial)
+        target = states.get(number)
         if target is None or target[0] != number:
             raise rpc3ControlError('outlet mapping unverified')
         if target[2] != (action != 'on'):
             raise rpc3ControlError('outlet state changed before command')
-        client.command(number, action)
+        name = target[1]
+        if sum(state[1].casefold() == name.casefold() for state in states.values()) != 1:
+            raise rpc3ControlError('ambiguous outlet name')
+        client.command(number, action, name)
