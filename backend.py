@@ -1,8 +1,14 @@
 """RPC-3 Telnet adapter for direct outlet and administrator menu sessions."""
+import logging
 import re
+import time
 from contextlib import contextmanager
 
 from pexpect import EOF, TIMEOUT, spawn
+
+
+LOG = logging.getLogger('uvicorn.error.rpc3-webui.telnet')
+DIAGNOSTIC_LIMIT = 2048
 
 
 class rpc3ControlError(Exception):
@@ -46,9 +52,43 @@ class Session:
         self.device = device
         self.child = None
         self.ready = False
+        self.started = time.monotonic()
 
-    def expect(self, patterns, stage, timeout=10):
+    def diagnostic_text(self, value):
+        """Redact configured credentials before bounding and escaping output."""
+        credentials = sorted({self.device.username, self.device.password} - {''},
+                             key=len, reverse=True)
+        if credentials:
+            value = re.sub('|'.join(re.escape(item) for item in credentials),
+                           '[REDACTED]', value)
+        if len(value) > DIAGNOSTIC_LIMIT:
+            value = value[:DIAGNOSTIC_LIMIT] + '...[truncated]'
+        return value
+
+    def power_send(self, message):
+        self.child.send(message)
+        if LOG.isEnabledFor(logging.DEBUG):
+            LOG.debug('Telnet device=%s elapsed=%.3fs TX=%r',
+                      self.device.id, time.monotonic() - self.started,
+                      self.diagnostic_text(message))
+
+    def expect(self, patterns, stage, timeout=10, diagnostic=None):
+        # Only power-command callers opt in; login/status buffers are never logged.
+        debug = diagnostic is not None and LOG.isEnabledFor(logging.DEBUG)
+        if debug:
+            started = time.monotonic()
+            LOG.debug('Telnet device=%s stage=%s awaiting=%s timeout=%ss',
+                      self.device.id, stage, ', '.join(diagnostic), timeout)
         index = self.child.expect([*patterns, EOF, TIMEOUT], timeout=timeout)
+        if debug:
+            outcome = (*diagnostic, 'EOF', 'TIMEOUT')[index]
+            before = self.child.before
+            after = self.child.after
+            # On TIMEOUT or EOF, after is a sentinel, not received text.
+            response = before + (after if isinstance(after, str) else '')
+            LOG.debug('Telnet device=%s stage=%s outcome=%s elapsed=%.3fs RX=%r',
+                      self.device.id, stage, outcome, time.monotonic() - started,
+                      self.diagnostic_text(response))
         if index >= len(patterns):
             raise rpc3ControlError(stage + (' (connection closed)' if index == len(patterns) else ' (timeout)'))
         return index
@@ -121,11 +161,14 @@ class Session:
         """Confirm only the requested named outlet and verify the response."""
         # Commands use selection numbers; the caller verified the mapping.
         self.ready = False
-        self.child.send(f'{action.upper()} {number}\r')
+        LOG.debug('Telnet device=%s outlet session ready elapsed=%.3fs',
+                  self.device.id, time.monotonic() - self.started)
+        self.power_send(f'{action.upper()} {number}\r')
         confirm = (r'(?im)^[ \t]*(turn[ \t]+(?:on|off)|reboot)[ \t]+'
                    r'([^\r\n]+?)\?[ \t]*\([ \t]*Y[ \t]*/[ \t]*N[ \t]*\)[ \t]*>')
         error = r'(?i)invalid (?:command|outlet|selection)|input error|access denied|not authorized|permission denied'
-        index = self.expect([confirm, PROMPT, error], 'power command response', timeout=30)
+        index = self.expect([confirm, PROMPT, error], 'power command response', timeout=30,
+                            diagnostic=('confirmation', 'outlet prompt', 'command error'))
         if index == 0:
             actual = ' '.join(self.child.match.group(1).lower().split())
             expected = {'on': 'turn on', 'off': 'turn off', 'reboot': 'reboot'}[action]
@@ -133,8 +176,9 @@ class Session:
                 raise rpc3ControlError('confirmation action mismatch')
             if self.child.match.group(2).strip().casefold() != name.casefold():
                 raise rpc3ControlError('confirmation outlet mismatch')
-            self.child.send('y\r')
-            index = self.expect([PROMPT, error], 'power confirmation response', timeout=30)
+            self.power_send('y\r')
+            index = self.expect([PROMPT, error], 'power confirmation response', timeout=30,
+                                diagnostic=('outlet prompt', 'command error'))
             if index != 0:
                 raise rpc3ControlError('power command rejected')
         elif index != 1:

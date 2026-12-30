@@ -1,4 +1,5 @@
 """Exercise protocol handling against a scripted F4.20A dialogue."""
+import logging
 import re
 
 import pytest
@@ -19,13 +20,19 @@ class FakeChild:
 
     def expect(self, patterns, timeout):
         event = next(self.events)
+        if isinstance(event, tuple):
+            event, self.before = event
+        else:
+            self.before = ''
         if event is EOF or event is TIMEOUT:
+            self.after = event
             return patterns.index(event)
         matches = [(m.start(), i, m) for i, p in enumerate(patterns)
                    if isinstance(p, str) and (m := re.search(p, event))]
         assert matches, (patterns, event)
         _, index, self.match = min(matches, key=lambda item: item[:2])
         self.before = event[:self.match.start()]
+        self.after = self.match.group()
         return index
 
     def send(self, message):
@@ -220,3 +227,68 @@ def test_wakeup_repeated_prompt(monkeypatch):
                  'Enter password>', TABLE, EOF)
     assert backend.read_status(DEVICE)[0]['on'] is True
     assert child.sent == ['\r', 'operator\r', 'secret\r', 'logoff\r']
+
+
+def test_debug_power_exchange(monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG, logger=backend.LOG.name)
+    child = fake(monkeypatch, 'Enter username>', 'operator\r\nEnter password>',
+                 'secret\r\n' + TABLE, '\r\nTurn OFF camera05? (Y/N)>', OFF_TABLE, EOF)
+    backend.change_outlet(DEVICE, 3, 'off')
+    assert child.sent == ['operator\r', 'secret\r', 'OFF 3\r', 'y\r', 'logoff\r']
+    log = caplog.text
+    assert "TX='OFF 3\\r'" in log
+    assert 'awaiting=confirmation, outlet prompt, command error timeout=30s' in log
+    assert "outcome=confirmation" in log
+    assert "RX='\\r\\nTurn OFF camera05? (Y/N)>'" in log
+    assert "TX='y\\r'" in log
+    assert 'stage=power confirmation response outcome=outlet prompt' in log
+    assert 'elapsed=' in log
+    assert 'operator' not in log and 'secret' not in log
+    assert 'Enter username' not in log and 'Enter password' not in log
+
+
+@pytest.mark.parametrize('event,outcome', [(TIMEOUT, 'TIMEOUT'), (EOF, 'EOF')])
+def test_debug_unmatched_power_response(monkeypatch, caplog, event, outcome):
+    caplog.set_level(logging.DEBUG, logger=backend.LOG.name)
+    child = fake(monkeypatch, TABLE,
+                 (event, 'OFF 3\r\noperator secret\r\nUnexpected prompt>\x1b'))
+    with pytest.raises(backend.rpc3ControlError, match='power command response'):
+        backend.change_outlet(DEVICE, 3, 'off')
+    log = caplog.text
+    assert 'outcome=' + outcome in log
+    assert "RX='OFF 3\\r\\n[REDACTED] [REDACTED]\\r\\nUnexpected prompt>\\x1b'" in log
+    assert 'operator' not in log and 'secret' not in log
+    assert "TX='y" not in log
+    assert child.sent == ['OFF 3\r'] and child.closed
+
+
+def test_debug_failed_login_never_logs_credentials(monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG, logger=backend.LOG.name)
+    fake(monkeypatch, 'Enter username>', 'operator\r\nEnter password>',
+         'secret\r\nInvalid password')
+    with pytest.raises(backend.rpc3ControlError, match='authentication rejected'):
+        backend.change_outlet(DEVICE, 3, 'off')
+    assert not caplog.records
+
+
+def test_debug_status_only_has_no_protocol_transcript(monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG, logger=backend.LOG.name)
+    fake(monkeypatch, 'RPC-3>', TABLE, EOF)
+    backend.read_status(DEVICE)
+    assert not caplog.records
+
+
+def test_info_has_no_protocol_transcript(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=backend.LOG.name)
+    fake(monkeypatch, TABLE, 'Turn OFF camera05? (Y/N)>', OFF_TABLE, EOF)
+    backend.change_outlet(DEVICE, 3, 'off')
+    assert not caplog.records
+
+
+def test_diagnostic_redacts_before_truncation():
+    device = Device('test', 'Test', '192.0.2.10', 'user', 'user.$password')
+    session = backend.Session(device)
+    response = 'x' * (backend.DIAGNOSTIC_LIMIT - 9) + device.password
+    assert session.diagnostic_text(response) == (
+        'x' * (backend.DIAGNOSTIC_LIMIT - 9) + '[REDACTED' + '...[truncated]')
+    assert session.diagnostic_text('user.$password user') == '[REDACTED] [REDACTED]'
