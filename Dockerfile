@@ -10,4 +10,4 @@ COPY app.py backend.py config.py ./
 COPY static ./static
 USER 10001:10001
 EXPOSE 8080
-CMD ["uvicorn", "app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--log-level", "info", "--no-access-log"]
+CMD ["uvicorn", "app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--no-access-log"]

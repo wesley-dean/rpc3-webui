@@ -20,6 +20,7 @@ All configuration is read from environment variables; Compose loads `.env` via `
 ```dotenv
 WEB_USERNAME=admin
 WEB_PASSWORD=replace-with-a-long-unique-password
+UVICORN_LOG_LEVEL=info
 PDU_ENABLE_CONTROL=false
 PDU_IDS=rack1,rack2,rack3
 
@@ -60,7 +61,7 @@ docker compose up -d --force-recreate
 
 ## Upstream and implementation
 
-The original adapter used the Python 3 `rpc3control` fork. This revision replaces the incompatible session and parsing logic with a small direct Pexpect adapter based on the supplied F4.20A transcript and BayTech command documentation. The upstream module is no longer downloaded during the image build. Configuration and web endpoints are unchanged. Status reads do not issue power commands. Diagnostic logs contain protocol stages rather than raw Telnet transcripts.
+The original adapter used the Python 3 `rpc3control` fork. This revision replaces the incompatible session and parsing logic with a small direct Pexpect adapter based on the supplied F4.20A transcript and BayTech command documentation. The upstream module is no longer downloaded during the image build. Configuration and web endpoints are unchanged. Status reads do not issue power commands. Normal logs contain protocol stages rather than raw Telnet transcripts. Debug logging can expose bounded post-login power-command responses for troubleshooting.
 
 ## Tests
 
@@ -75,7 +76,7 @@ The tests inject a fake PDU adapter; they cover inventory isolation, authenticat
 
 ### Login timeout diagnostics
 
-Timeouts identify whether the initial prompt, response to the username, or response to the password was missing. Credentials and raw Telnet output are not logged.
+Timeouts identify whether the initial prompt, response to the username, or response to the password was missing. Authentication traffic is not logged.
 
 ### Initial Telnet prompt troubleshooting
 
@@ -88,3 +89,31 @@ required before transmitting the real username.
 Actual credential rejection is not retried. If the initial prompt still times
 out, compare interactive Telnet from inside the same container with the host
 client. Leave power control disabled until status retrieval is verified.
+
+### Power-command diagnostics
+
+Set `UVICORN_LOG_LEVEL=debug` in the container environment and recreate the
+service to enable detailed power-command logging. The default is `info`.
+For example, with local Compose:
+
+```sh
+docker compose up -d --build --force-recreate
+docker compose logs -f rpc3-webui
+```
+
+Debug messages include the device identifier, escaped transmitted commands,
+expected response types, matched response type (or EOF/timeout), elapsed
+times, and received text from Pexpect, including unmatched text on timeout.
+They begin only after the outlet session is ready and a power command is
+about to be issued. Authentication traffic and status-only exchanges are not
+logged. Configured PDU username and password literals are redacted before
+each diagnostic text is truncated to 2,048 characters (plus a truncation
+marker). This is not a packet capture; Telnet negotiation bytes may be
+consumed by the client.
+
+Debug logs can contain outlet names, device responses, and other sensitive
+operational information. Review and redact them before sharing, and restore
+`UVICORN_LOG_LEVEL=info` after troubleshooting. Test only an outlet that is safe
+to interrupt. A timeout does not prove that a command failed; inspect the
+actual outlet state before attempting any further command. Diagnostics do
+not change the command sequence, confirmation, timeout, or retry behavior.
