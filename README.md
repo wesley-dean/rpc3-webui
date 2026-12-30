@@ -59,9 +59,21 @@ docker compose up -d --force-recreate
 - The web service must reach TCP port 23. The adapter recognizes direct RPC-3 and administrator menu prompts, parses names with spaces, and reports missing outlets as unknown. Commands require matching selection and physical outlet numbers, including a fresh check in the command session. Unrecognized command responses are not retried. Confirm actual behavior with unused outlets before relying on power control.
 - This is a convenience management interface, not a safety interlock. Protected outlet settings do not prevent commands issued outside this application.
 
+### Container health check
+
+The image checks `GET /healthz` on loopback every 30 seconds, with a
+10-second start period, a five-second probe timeout, and three consecutive
+failures required to mark the container unhealthy. The endpoint returns
+only `ok` with HTTP 200 when the web application responds. It is deliberately
+unauthenticated and does not contact PDUs, obtain device locks, or disclose
+device information. All existing management endpoints require authentication.
+
+A healthy container does not imply that any PDU is reachable. Use the
+authenticated dashboard to monitor individual PDU status.
+
 ## Upstream and implementation
 
-The original adapter used the Python 3 `rpc3control` fork. This revision replaces the incompatible session and parsing logic with a small direct Pexpect adapter based on the supplied F4.20A transcript and BayTech command documentation. The upstream module is no longer downloaded during the image build. Configuration and web endpoints are unchanged. Status reads do not issue power commands. Normal logs contain protocol stages rather than raw Telnet transcripts. Debug logging can expose bounded post-login power-command responses for troubleshooting.
+The original adapter used the Python 3 `rpc3control` fork. This revision replaces the incompatible session and parsing logic with a small direct Pexpect adapter based on the supplied F4.20A transcript and BayTech command documentation. The upstream module is no longer downloaded during the image build. Existing configuration and management endpoints are unchanged. Status reads do not issue power commands. Normal logs contain protocol stages rather than raw Telnet transcripts. Debug logging can expose bounded post-login power-command responses for troubleshooting.
 
 ## Tests
 

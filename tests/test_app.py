@@ -72,6 +72,37 @@ def test_auth_required():
     assert client.get('/api/devices', headers={'Authorization': 'Basic !!!'}).status_code == 401
 
 
+def test_health_endpoint_does_not_contact_pdus():
+    class UnavailableAdapter:
+        def read_status(self, device):
+            pytest.fail('health must not read PDU state')
+
+        def change_outlet(self, device, number, action):
+            pytest.fail('health must not issue a PDU command')
+
+    client = TestClient(create_app(ENV, UnavailableAdapter()))
+    response = client.get('/healthz')
+    assert response.status_code == 200
+    assert response.text == 'ok'
+    assert response.headers['cache-control'] == 'no-store'
+    assert response.headers['x-content-type-options'] == 'nosniff'
+    assert client.get('/healthz', auth=('unknown', 'wrong')).status_code == 200
+
+
+@pytest.mark.parametrize('method,path', [
+    ('GET', '/'),
+    ('GET', '/api/devices'),
+    ('GET', '/api/devices/rack1/status'),
+    ('GET', '/healthz/'),
+    ('HEAD', '/healthz'),
+    ('POST', '/healthz'),
+    ('POST', '/api/devices/rack1/outlets/2'),
+])
+def test_health_authentication_exception_is_exact(method, path):
+    client = TestClient(create_app(ENV, Fake()))
+    assert client.request(method, path, follow_redirects=False).status_code == 401
+
+
 def test_control_default_disabled():
     fake = Fake()
     env = dict(ENV)

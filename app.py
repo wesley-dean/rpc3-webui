@@ -49,8 +49,9 @@ def create_app(env=None, adapter=None):
     @app.middleware('http')
     async def auth(request, call_next):
         value = request.headers.get('authorization', '')
-        valid = False
-        if value.lower().startswith('basic '):
+        # Only the exact, read-only liveness endpoint is public.
+        valid = request.method == 'GET' and request.url.path == '/healthz'
+        if not valid and value.lower().startswith('basic '):
             try:
                 decoded = base64.b64decode(value[6:], validate=True).decode('utf-8')
                 user, sep, pw = decoded.partition(':')
@@ -71,6 +72,11 @@ def create_app(env=None, adapter=None):
             'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         })
         return response
+
+    @app.get('/healthz')
+    async def health():
+        # Do not acquire device locks or contact any PDU.
+        return PlainTextResponse('ok')
 
     @app.get('/')
     def index():
