@@ -20,7 +20,8 @@ class rpc3ControlError(Exception):
 
 
 USER = r'(?i)Enter username\s*[>:]'
-PASSWORD = r'(?i)Enter password\s*[>:]'
+# This pattern matches the login prompt; it is not a credential.
+PASSWORD_PROMPT = r'(?i)Enter password\s*[>:]'  # nosec B105
 MENU = r'(?i)Enter Selection\s*[>:]'
 PROMPT = r'(?im)^\s*RPC-3\s*>'
 INVALID_USER = r'(?i)Invalid username'
@@ -95,7 +96,7 @@ class Session:
 
     def connect(self):
         self.child = spawn('telnet', [self.device.host], encoding='utf-8', codec_errors='replace')
-        patterns = [USER, PASSWORD, MENU, PROMPT, INVALID_USER, INVALID]
+        patterns = [USER, PASSWORD_PROMPT, MENU, PROMPT, INVALID_USER, INVALID]
         sent_user = sent_password = False
         stage = 'initial login or command prompt'
         # Some RPC-3 Telnet sessions need a carriage return before the banner
