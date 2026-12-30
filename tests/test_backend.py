@@ -110,6 +110,81 @@ REBOOT_TABLE = ('\r\n  Rebooting selected outlet(s).  CR to abort.\r\n'
                 '  Power applied to outlet: camera05   \r\n' + TABLE)
 
 
+# F4.20a's captured reboot response contains CR-only countdown lines and
+# a NUL padding byte after the outlet name, unlike the interactive transcript.
+REBOOT_F420A_RESPONSE = (
+    'y\r\r\n\n  Rebooting selected outlet(s).  CR to abort.\r\n\r'
+    '  REBOOT time remaining (secs): 010\r'
+    '  REBOOT time remaining (secs): 009\r'
+    '  REBOOT time remaining (secs): 008\r'
+    '  REBOOT time remaining (secs): 007\r'
+    '  REBOOT time remaining (secs): 006\r'
+    '  REBOOT time remaining (secs): 005\r'
+    '  REBOOT time remaining (secs): 004\r'
+    '  REBOOT time remaining (secs): 003\r'
+    '  REBOOT time remaining (secs): 002\r'
+    '  REBOOT time remaining (secs): 001\r'
+    '  Power applied to outlet: camera05  \x00 \r\n\r\n'
+    '  True RMS current:  0.6 Amps\r\n'
+    '  Maximum Detected:  2.9 Amps\r\n\r\n'
+    '  Internal Temperature: 30.5 C\r\n\r\n'
+    '  Circuit Breaker: On \r\n\r\n'
+    '  Selection   Outlet    Outlet   Power\r\n'
+    '    Number     Name     Number   Status\r\n'
+    '      1       modem       1       On \r\n'
+    '      2       router      2       On \r\n'
+    '      3       camera05    3       On \r\n'
+    '      4       switch      4       On \r\n'
+    '      5       ai          5       On \r\n'
+    '      6       user wap    6       On \r\n'
+    '      7       poe         7       On \r\n'
+    '      8       infra wap   8       On \r\n\r\n'
+    '  Type "Help" for a list of commands\r\n\r\n'
+    '  RPC-3>'
+)
+
+
+@pytest.mark.parametrize('response', [
+    REBOOT_F420A_RESPONSE,
+    REBOOT_F420A_RESPONSE.replace('\x00', ''),
+    REBOOT_F420A_RESPONSE.replace('\r\n', '\n').replace('\r', '\n'),
+], ids=['captured', 'carriage-returns-only', 'nul-padding-only'])
+def test_f420a_reboot_completion(monkeypatch, response):
+    child = fake(monkeypatch, TABLE, 'REBOOT 3\r\r\n\n  REBOOT camera05? (Y/N)>',
+                 response, EOF)
+    backend.change_outlet(DEVICE, 3, 'reboot')
+    assert child.sent == ['REBOOT 3\r', 'y\r', 'logoff\r']
+    assert child.closed
+
+
+@pytest.mark.parametrize('response,stage', [
+    (REBOOT_F420A_RESPONSE.replace('Power applied to outlet: camera05',
+                                   'Power applied to outlet: switch'),
+     'reboot completion unverified'),
+    (REBOOT_F420A_RESPONSE.replace('Power applied to outlet: camera05',
+                                   'Power applied to outlet: camera\x0005'),
+     'reboot completion unverified'),
+    (REBOOT_F420A_RESPONSE.replace('Rebooting selected outlet(s).', ''),
+     'reboot completion unverified'),
+    (REBOOT_F420A_RESPONSE.replace('Power applied to outlet: camera05', ''),
+     'reboot completion unverified'),
+    ('\r  Power applied to outlet: camera05  \x00 \r\n' +
+     REBOOT_F420A_RESPONSE.replace('Power applied to outlet: camera05', ''),
+     'reboot completion unverified'),
+    (REBOOT_F420A_RESPONSE.replace('3       On', '3       Off'),
+     'power result state mismatch'),
+    (REBOOT_F420A_RESPONSE.replace('3       camera05', '3       different'),
+     'power result outlet unverified'),
+], ids=['wrong-outlet', 'embedded-nul', 'missing-start', 'missing-completion',
+        'out-of-order', 'outlet-off', 'mapping-changed'])
+def test_f420a_invalid_reboot_completion(monkeypatch, response, stage):
+    child = fake(monkeypatch, TABLE, 'REBOOT camera05? (Y/N)>', response, EOF)
+    with pytest.raises(backend.rpc3ControlError, match=stage):
+        backend.change_outlet(DEVICE, 3, 'reboot')
+    assert child.sent == ['REBOOT 3\r', 'y\r', 'logoff\r']
+    assert child.closed
+
+
 @pytest.mark.parametrize('action,initial,confirmation,result', [
     ('off', TABLE, 'Turn OFF camera05? (Y/N)>', OFF_TABLE),
     ('on', OFF_TABLE, 'Turn ON camera05? (Y/N)>', TABLE),
