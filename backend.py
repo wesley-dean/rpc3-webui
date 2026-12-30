@@ -191,10 +191,14 @@ class Session:
         if target[2] != (action != 'off'):
             raise rpc3ControlError('power result state mismatch')
         if action == 'reboot':
-            started = re.search(r'(?im)^[ \t]*Rebooting selected outlet\(s\)\.', response)
-            applied = re.search(r'(?im)^[ \t]*Power applied to outlet:[ \t]*([^\r\n]+)', response)
+            # F4.20a uses bare CRs during the countdown and NUL padding
+            # after the completion outlet name. Preserve the raw response
+            # for diagnostics and the original table verification above.
+            reboot_response = response.replace('\r\n', '\n').replace('\r', '\n')
+            started = re.search(r'(?im)^[ \t]*Rebooting selected outlet\(s\)\.', reboot_response)
+            applied = re.search(r'(?im)^[ \t]*Power applied to outlet:[ \t]*([^\r\n]+)', reboot_response)
             if (not started or not applied or started.end() > applied.start()
-                    or applied.group(1).strip().casefold() != name.casefold()):
+                    or applied.group(1).rstrip(' \t\x00').strip().casefold() != name.casefold()):
                 raise rpc3ControlError('reboot completion unverified')
 
     def close(self):
